@@ -19,6 +19,7 @@ type ChatListMeta = {
 
 type ChatListProps = {
     hasProfessionalChatAccess: boolean;
+    isSupportAdmin: boolean;
     tab: ChatTab;
     onChangeTab: (value: ChatTab) => void;
     onBack: () => void;
@@ -37,12 +38,20 @@ const PILL_TABS: { value: ChatTab; label: string }[] = [
     { value: "archive", label: "Архив" },
 ];
 
-const tabsForUser = (hasProfessionalChatAccess: boolean) =>
-    hasProfessionalChatAccess ? PILL_TABS : PILL_TABS.filter((tab) => tab.value !== "professional");
+const tabsForUser = (hasProfessionalChatAccess: boolean, isSupportAdmin: boolean) => {
+    const tabs = hasProfessionalChatAccess
+        ? PILL_TABS
+        : PILL_TABS.filter((tab) => tab.value !== "professional");
+
+    return isSupportAdmin
+        ? [...tabs, { value: "support" as const, label: "Поддержка" }]
+        : tabs;
+};
 
 export function ChatList(props: ChatListProps) {
     const {
         hasProfessionalChatAccess,
+        isSupportAdmin,
         tab,
         onChangeTab,
         onBack,
@@ -115,7 +124,7 @@ export function ChatList(props: ChatListProps) {
                     scrollbarWidth: "none",
                 }}
             >
-                {tabsForUser(hasProfessionalChatAccess).map((pill) => {
+                {tabsForUser(hasProfessionalChatAccess, isSupportAdmin).map((pill) => {
                     const isActive = tab === pill.value;
                     const count = folderCounts[pill.value] ?? 0;
                     return (

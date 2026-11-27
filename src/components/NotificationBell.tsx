@@ -13,10 +13,39 @@ interface Notification {
     created_at: string;
 }
 
+function getReadNotificationsStorageKey() {
+    if (typeof window === "undefined") return "autogis.read_notifications.v1";
+
+    try {
+        const storedUser = JSON.parse(localStorage.getItem("user") || "null");
+        return `autogis.read_notifications.v1.${storedUser?.id || "anonymous"}`;
+    } catch {
+        return "autogis.read_notifications.v1.anonymous";
+    }
+}
+
+function readStoredNotificationIds() {
+    if (typeof window === "undefined") return [];
+
+    try {
+        const stored = JSON.parse(localStorage.getItem(getReadNotificationsStorageKey()) || "[]");
+        return Array.isArray(stored)
+            ? stored.filter((id): id is number => typeof id === "number")
+            : [];
+    } catch {
+        return [];
+    }
+}
+
 export const NotificationBell: React.FC<{ isAdmin?: boolean; compact?: boolean }> = ({ isAdmin = false, compact = false }) => {
     const [notifications, setNotifications] = useState<Notification[]>([]);
+    const [readNotificationIds, setReadNotificationIds] = useState<number[]>(readStoredNotificationIds);
     const [anchorEl, setAnchorEl] = useState<null | HTMLElement>(null);
     const open = Boolean(anchorEl);
+    const unreadCount = notifications.reduce(
+        (count, notification) => readNotificationIds.includes(notification.id) ? count : count + 1,
+        0,
+    );
 
     const fetchNotifications = async () => {
         try {
@@ -37,6 +66,16 @@ export const NotificationBell: React.FC<{ isAdmin?: boolean; compact?: boolean }
     }, [isAdmin]);
 
     const handleClick = (event: React.MouseEvent<HTMLElement>) => {
+        if (notifications.length > 0) {
+            setReadNotificationIds((current) => {
+                const next = Array.from(new Set([
+                    ...current,
+                    ...notifications.map((notification) => notification.id),
+                ])).slice(-500);
+                localStorage.setItem(getReadNotificationsStorageKey(), JSON.stringify(next));
+                return next;
+            });
+        }
         setAnchorEl(event.currentTarget);
     };
 
@@ -74,7 +113,7 @@ export const NotificationBell: React.FC<{ isAdmin?: boolean; compact?: boolean }
                 aria-label="Уведомления"
                 sx={{ mr: 0, width: 40, height: 40, color: compact ? "#8492a5" : "#334155", ...(compact && { bgcolor: "#f4f4f4", borderRadius: "8px" }) }}
             >
-                <Badge badgeContent={notifications.length} color="error" variant={compact ? "dot" : "standard"}>
+                <Badge badgeContent={unreadCount} color="error" variant={compact ? "dot" : "standard"}>
                     {compact ? <NotificationsNoneRoundedIcon fontSize="small" /> : <NotificationsIcon />}
                 </Badge>
             </IconButton>
