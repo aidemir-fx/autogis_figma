@@ -113,7 +113,12 @@ export const NotificationBell: React.FC<{ isAdmin?: boolean; compact?: boolean }
                 aria-label="Уведомления"
                 sx={{ mr: 0, width: 40, height: 40, color: compact ? "#8492a5" : "#334155", ...(compact && { bgcolor: "#f4f4f4", borderRadius: "8px" }) }}
             >
-                <Badge badgeContent={unreadCount} color="error" variant={compact ? "dot" : "standard"}>
+                <Badge
+                    badgeContent={unreadCount}
+                    color="error"
+                    variant={compact ? "dot" : "standard"}
+                    invisible={unreadCount === 0}
+                >
                     {compact ? <NotificationsNoneRoundedIcon fontSize="small" /> : <NotificationsIcon />}
                 </Badge>
             </IconButton>
