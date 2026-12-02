@@ -33,7 +33,9 @@ var (
 		domain.MediaCategoryPhoto:  50,
 		domain.MediaCategoryStory:  50,
 	}
-	intentTTL       = 5 * time.Minute
+	// Mobile uploads can take several minutes on a slow connection. Keep the
+	// intent alive long enough for the upload and the follow-up confirmation.
+	intentTTL       = 15 * time.Minute
 	hardDeleteGrace = 7 * 24 * time.Hour
 )
 
