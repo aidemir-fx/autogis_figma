@@ -393,6 +393,10 @@ func (h *SearchHandler) GetProviderByTypeAndID(c *gin.Context) {
 }
 
 func (h *SearchHandler) CreateActivityType(c *gin.Context) {
+	if !ensureAdmin(c) {
+		return
+	}
+
 	var req domain.CreateActivityTypeRequest
 
 	if err := c.ShouldBindJSON(&req); err != nil {

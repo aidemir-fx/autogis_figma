@@ -25,7 +25,7 @@ services:
       RUSTFS_CONSOLE_ENABLE: "true"
     ports:
       - "${MINIO_PORT:-9000}:9000"
-      - "${MINIO_CONSOLE_PORT:-9001}:9001"
+      - "127.0.0.1:${MINIO_CONSOLE_PORT:-9001}:9001"
     volumes:
       - minio_data:/data
 
@@ -47,6 +47,8 @@ services:
       JWT_REFRESH_EXPIRE: ${JWT_REFRESH_EXPIRE:-24}
       ENVIRONMENT: production
       FRONTEND_URL: ${PUBLIC_URL:-http://localhost}
+      EXTRA_CORS_ORIGINS: ${EXTRA_CORS_ORIGINS:-}
+      TRUSTED_PROXIES: 172.16.0.0/12
       REQUIRE_POSTGIS: "true"
       ENABLE_RUNTIME_MIGRATIONS: "true"
       MOBILE_ID_ENABLED: ${MOBILE_ID_ENABLED:-false}

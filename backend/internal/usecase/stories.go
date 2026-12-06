@@ -471,9 +471,8 @@ func (uc *StoryUseCase) toResponse(ctx context.Context, story *domain.Story, vie
 		return nil, err
 	}
 	if author.IsPrivateMaster && author.AvatarURL == nil {
-		assets, assetErr := uc.mediaUseCase.GetAssetsByEntity(
+		assets, assetErr := uc.mediaUseCase.GetPublicAssetsByEntity(
 			ctx,
-			viewerID,
 			string(domain.MediaEntityAccount),
 			author.UserID,
 		)

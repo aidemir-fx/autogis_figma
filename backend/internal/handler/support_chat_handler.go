@@ -2,22 +2,26 @@ package handler
 
 import (
 	"net/http"
+	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/gmt061/autogis-backend/internal/domain"
 	apperrors "github.com/gmt061/autogis-backend/internal/pkg/errors"
+	"github.com/gmt061/autogis-backend/internal/pkg/ratelimit"
 	"github.com/gmt061/autogis-backend/internal/realtime"
 	"gorm.io/gorm"
 )
 
 type SupportChatHandler struct {
-	db  *gorm.DB
-	hub *realtime.Hub
+	db             *gorm.DB
+	hub            *realtime.Hub
+	messageLimiter *ratelimit.Limiter
 }
 
 func NewSupportChatHandler(db *gorm.DB, hub *realtime.Hub) *SupportChatHandler {
 	db.AutoMigrate(&domain.SupportMessage{})
-	return &SupportChatHandler{db: db, hub: hub}
+	return &SupportChatHandler{db: db, hub: hub, messageLimiter: ratelimit.New(20, time.Minute)}
 }
 
 func (h *SupportChatHandler) GetMyChat(c *gin.Context) {
@@ -76,6 +80,11 @@ func (h *SupportChatHandler) SendMessage(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid request body"})
 		return
 	}
+	req.Message = strings.TrimSpace(req.Message)
+	if req.Message == "" || len([]rune(req.Message)) > 5000 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Сообщение должно содержать от 1 до 5000 символов"})
+		return
+	}
 
 	chatOwnerID := uid
 	if req.UserID != "" {
@@ -87,6 +96,10 @@ func (h *SupportChatHandler) SendMessage(c *gin.Context) {
 			return
 		}
 		chatOwnerID = req.UserID
+	}
+	if !h.messageLimiter.Allow(uid) {
+		c.JSON(http.StatusTooManyRequests, gin.H{"error": "Слишком много сообщений. Попробуйте позже"})
+		return
 	}
 
 	msg := domain.SupportMessage{

@@ -2,6 +2,7 @@ package usecase
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/gmt061/autogis-backend/internal/domain"
 	apperrors "github.com/gmt061/autogis-backend/internal/pkg/errors"
+	"github.com/gmt061/autogis-backend/internal/pkg/ratelimit"
 	"github.com/gmt061/autogis-backend/internal/repository"
 )
 
@@ -21,6 +23,8 @@ type OrderUseCase struct {
 	userActivityProfileRepo     repository.UserActivityProfileRepository
 	messageRepo                 repository.ChatMessageRepository
 	professionalApplicationRepo repository.ProfessionalApplicationRepository
+	mediaRepo                   repository.MediaRepository
+	createOrderLimiter          *ratelimit.Limiter
 }
 
 func NewOrderUseCase(
@@ -31,7 +35,12 @@ func NewOrderUseCase(
 	messageRepo repository.ChatMessageRepository,
 	professionalApplicationRepo repository.ProfessionalApplicationRepository,
 	userActivityProfileRepo repository.UserActivityProfileRepository,
+	mediaRepositories ...repository.MediaRepository,
 ) *OrderUseCase {
+	var mediaRepo repository.MediaRepository
+	if len(mediaRepositories) > 0 {
+		mediaRepo = mediaRepositories[0]
+	}
 	return &OrderUseCase{
 		orderRepo:                   orderRepo,
 		userRepo:                    userRepo,
@@ -40,17 +49,35 @@ func NewOrderUseCase(
 		userActivityProfileRepo:     userActivityProfileRepo,
 		messageRepo:                 messageRepo,
 		professionalApplicationRepo: professionalApplicationRepo,
+		mediaRepo:                   mediaRepo,
+		createOrderLimiter:          ratelimit.New(20, time.Hour),
 	}
 }
 
 func (uc *OrderUseCase) CreateOrder(ctx context.Context, customerID string, req *domain.CreateOrderRequest) (*domain.OrderResponse, error) {
+	if !uc.createOrderLimiter.Allow(customerID) {
+		return nil, apperrors.New("RATE_LIMIT_EXCEEDED", "Слишком много заявок. Попробуйте позже", http.StatusTooManyRequests)
+	}
 	if len(req.ProviderIDs) == 0 {
 		return nil, apperrors.New("VALIDATION_FAILED", "at least one provider is required", 400)
 	}
-	for _, candidateID := range req.ProviderIDs {
+	if len(req.ProviderIDs) > 20 {
+		return nil, apperrors.New("TOO_MANY_PROVIDERS", "Можно выбрать не более 20 исполнителей", http.StatusBadRequest)
+	}
+	seenProviders := make(map[string]struct{}, len(req.ProviderIDs))
+	for i, candidateID := range req.ProviderIDs {
+		candidateID = strings.TrimSpace(candidateID)
+		if candidateID == "" {
+			return nil, apperrors.New("VALIDATION_FAILED", "Некорректный список исполнителей", http.StatusBadRequest)
+		}
 		if candidateID == customerID {
 			return nil, apperrors.New("SELF_BOOKING_NOT_ALLOWED", "Нельзя оставить заявку самому себе", http.StatusBadRequest)
 		}
+		if _, duplicate := seenProviders[candidateID]; duplicate {
+			return nil, apperrors.New("VALIDATION_FAILED", "Список исполнителей содержит повторы", http.StatusBadRequest)
+		}
+		seenProviders[candidateID] = struct{}{}
+		req.ProviderIDs[i] = candidateID
 	}
 	providerID := req.ProviderIDs[0]
 	req.Name = strings.TrimSpace(req.Name)
@@ -71,26 +98,6 @@ func (uc *OrderUseCase) CreateOrder(ctx context.Context, customerID string, req 
 		return nil, apperrors.ErrUserNotFound
 	}
 
-	// Validate provider exists
-	provider, err := uc.userRepo.GetByID(ctx, providerID)
-	if err != nil {
-		return nil, apperrors.ErrUserNotFound
-	}
-	providerIsProfessional := provider.IsProfessional
-	if !providerIsProfessional && uc.professionalApplicationRepo != nil {
-		application, applicationErr := uc.professionalApplicationRepo.GetLatestApplicationByUserID(ctx, providerID)
-		if applicationErr == nil && application != nil {
-			providerIsProfessional = application.Status == domain.ProfessionalApplicationStatusPending ||
-				application.Status == domain.ProfessionalApplicationStatusNeedsRevision ||
-				application.Status == domain.ProfessionalApplicationStatusApproved
-		}
-	}
-	if !providerIsProfessional {
-		return nil, apperrors.New("PROVIDER_NOT_PROFESSIONAL",
-			"Выбранный пользователь не является профессиональным исполнителем",
-			http.StatusBadRequest)
-	}
-
 	// Validate activity type exists
 	activityType, err := uc.activityTypeRepo.GetByID(ctx, req.ActivityTypeID)
 	if err != nil {
@@ -101,39 +108,12 @@ func (uc *OrderUseCase) CreateOrder(ctx context.Context, customerID string, req 
 		return nil, apperrors.New("ACTIVITY_TYPE_INACTIVE", "Activity type is inactive", 400)
 	}
 
-	// Validate provider actually offers the requested activity type.
-	// Без этой проверки клиент мог бы создать заявку на любого существующего
-	// пользователя, что приводит к мусорным и неконсистентным заказам.
-	uats, err := uc.userActivityTypeRepo.GetByUserID(ctx, providerID)
-	if err != nil {
-		return nil, apperrors.ErrInternalServer
-	}
-	offersActivity := false
-	for _, uat := range uats {
-		if uat.ActivityTypeID == req.ActivityTypeID {
-			offersActivity = true
-			break
+	// Every invitee receives the customer's contact details and request photos,
+	// so validate each candidate rather than only the first provider.
+	for _, candidateID := range req.ProviderIDs {
+		if err := uc.validateProviderForActivity(ctx, candidateID, req.ActivityTypeID, activityType.Name); err != nil {
+			return nil, err
 		}
-	}
-	if !offersActivity && uc.userActivityProfileRepo != nil {
-		profiles, profileErr := uc.userActivityProfileRepo.GetByUserID(ctx, providerID)
-		if profileErr != nil {
-			return nil, apperrors.ErrInternalServer
-		}
-		for _, profile := range profiles {
-			if profile == nil || profile.ActivityGroup == nil {
-				continue
-			}
-			if legacyActivityTypeForGroup(profile.ActivityGroup.Code) == activityType.Name {
-				offersActivity = true
-				break
-			}
-		}
-	}
-	if !offersActivity {
-		return nil, apperrors.New("PROVIDER_ACTIVITY_MISMATCH",
-			"Выбранный исполнитель не оказывает запрошенный вид услуг",
-			http.StatusBadRequest)
 	}
 
 	// A direct conversation is shared by the same customer/provider pair.
@@ -161,6 +141,21 @@ func (uc *OrderUseCase) CreateOrder(ctx context.Context, customerID string, req 
 	}
 	if len(req.PhotoAssetIDs) > 10 {
 		return nil, apperrors.New("TOO_MANY_PHOTOS", "Можно добавить до 10 фотографий", 400)
+	}
+	if len(req.PhotoAssetIDs) > 0 {
+		if uc.mediaRepo == nil {
+			return nil, apperrors.ErrInternalServer
+		}
+		for _, assetID := range req.PhotoAssetIDs {
+			asset, assetErr := uc.mediaRepo.GetAssetByID(ctx, assetID)
+			if assetErr != nil {
+				return nil, apperrors.ErrInternalServer
+			}
+			if asset == nil || asset.CreatedBy != customerID || asset.EntityType != domain.MediaEntityObject ||
+				asset.Category != domain.MediaCategoryPhoto || asset.Status != domain.MediaStatusReady || asset.DeletedAt != nil {
+				return nil, apperrors.New("INVALID_ORDER_PHOTO", "К заявке можно прикрепить только готовые фотографии, загруженные вами", http.StatusForbidden)
+			}
+		}
 	}
 
 	// Create order
@@ -208,6 +203,60 @@ func (uc *OrderUseCase) CreateOrder(ctx context.Context, customerID string, req 
 	}
 
 	return uc.orderToResponse(order), nil
+}
+
+func (uc *OrderUseCase) validateProviderForActivity(ctx context.Context, providerID, activityTypeID, activityTypeName string) error {
+	provider, err := uc.userRepo.GetByID(ctx, providerID)
+	if err != nil {
+		return apperrors.ErrUserNotFound
+	}
+	providerIsProfessional := provider.IsProfessional
+	if !providerIsProfessional && uc.professionalApplicationRepo != nil {
+		application, applicationErr := uc.professionalApplicationRepo.GetLatestApplicationByUserID(ctx, providerID)
+		if applicationErr == nil && application != nil {
+			providerIsProfessional = application.Status == domain.ProfessionalApplicationStatusPending ||
+				application.Status == domain.ProfessionalApplicationStatusNeedsRevision ||
+				application.Status == domain.ProfessionalApplicationStatusApproved
+		}
+	}
+	if !providerIsProfessional {
+		return apperrors.New("PROVIDER_NOT_PROFESSIONAL",
+			"Выбранный пользователь не является профессиональным исполнителем",
+			http.StatusBadRequest)
+	}
+
+	uats, err := uc.userActivityTypeRepo.GetByUserID(ctx, providerID)
+	if err != nil {
+		return apperrors.ErrInternalServer
+	}
+	offersActivity := false
+	for _, uat := range uats {
+		if uat.ActivityTypeID == activityTypeID {
+			offersActivity = true
+			break
+		}
+	}
+	if !offersActivity && uc.userActivityProfileRepo != nil {
+		profiles, profileErr := uc.userActivityProfileRepo.GetByUserID(ctx, providerID)
+		if profileErr != nil {
+			return apperrors.ErrInternalServer
+		}
+		for _, profile := range profiles {
+			if profile == nil || profile.ActivityGroup == nil {
+				continue
+			}
+			if legacyActivityTypeForGroup(profile.ActivityGroup.Code) == activityTypeName {
+				offersActivity = true
+				break
+			}
+		}
+	}
+	if !offersActivity {
+		return apperrors.New("PROVIDER_ACTIVITY_MISMATCH",
+			"Выбранный исполнитель не оказывает запрошенный вид услуг",
+			http.StatusBadRequest)
+	}
+	return nil
 }
 
 func legacyActivityTypeForGroup(groupCode string) string {
@@ -588,10 +637,16 @@ func (uc *OrderUseCase) AcceptInvitation(ctx context.Context, orderID string, pr
 	}
 
 	if err := uc.orderRepo.AcceptInvitation(ctx, orderID, providerID); err != nil {
+		if errors.Is(err, repository.ErrOrderInvitationUnavailable) {
+			return nil, apperrors.New("INVITATION_UNAVAILABLE", "Приглашение недоступно или уже обработано", http.StatusConflict)
+		}
 		return nil, apperrors.ErrInternalServer
 	}
 
-	updatedOrder, _ := uc.orderRepo.GetByID(ctx, orderID)
+	updatedOrder, err := uc.orderRepo.GetByID(ctx, orderID)
+	if err != nil || updatedOrder == nil {
+		return nil, apperrors.ErrInternalServer
+	}
 	return uc.orderToResponse(updatedOrder), nil
 }
 

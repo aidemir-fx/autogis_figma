@@ -3,6 +3,7 @@ package s3client
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"time"
@@ -12,6 +13,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+	"github.com/aws/smithy-go"
 	"github.com/gmt061/autogis-backend/internal/config"
 )
 
@@ -36,18 +38,15 @@ func (c *S3Client) EnsureBucket(ctx context.Context, publicRead bool) error {
 	}
 
 	if !publicRead {
+		if _, err := c.client.DeleteBucketPolicy(ctx, &s3.DeleteBucketPolicyInput{Bucket: aws.String(c.bucket)}); err != nil {
+			if !isMissingBucketPolicy(err) {
+				return fmt.Errorf("remove public bucket policy for %q: %w", c.bucket, err)
+			}
+		}
 		return nil
 	}
 
-	policy, err := json.Marshal(map[string]any{
-		"Version": "2012-10-17",
-		"Statement": []map[string]any{{
-			"Effect":    "Allow",
-			"Principal": "*",
-			"Action":    []string{"s3:GetObject"},
-			"Resource":  []string{fmt.Sprintf("arn:aws:s3:::%s/*", c.bucket)},
-		}},
-	})
+	policy, err := publicReadPolicy(c.bucket)
 	if err != nil {
 		return fmt.Errorf("build bucket policy: %w", err)
 	}
@@ -55,9 +54,29 @@ func (c *S3Client) EnsureBucket(ctx context.Context, publicRead bool) error {
 		Bucket: aws.String(c.bucket),
 		Policy: aws.String(string(policy)),
 	}); err != nil {
-		return fmt.Errorf("set bucket policy: %w", err)
+		return fmt.Errorf("set public bucket policy for %q: %w", c.bucket, err)
 	}
 	return nil
+}
+
+func isMissingBucketPolicy(err error) bool {
+	var apiErr smithy.APIError
+	return errors.As(err, &apiErr) && apiErr.ErrorCode() == "NoSuchBucketPolicy"
+}
+
+func publicReadPolicy(bucket string) ([]byte, error) {
+	return json.Marshal(map[string]any{
+		"Version": "2012-10-17",
+		"Statement": []map[string]any{{
+			"Effect":    "Allow",
+			"Principal": "*",
+			"Action":    []string{"s3:GetObject"},
+			"Resource": []string{
+				fmt.Sprintf("arn:aws:s3:::%s/accounts/*", bucket),
+				fmt.Sprintf("arn:aws:s3:::%s/works/*", bucket),
+			},
+		}},
+	})
 }
 
 // New creates an S3Client from application config.
@@ -144,6 +163,24 @@ func (c *S3Client) PresignPutURL(ctx context.Context, key, mimeType string, ttl 
 	}
 
 	return req.URL, headers, nil
+}
+
+// PresignGetURL creates a short-lived URL for a private object. The URL is a
+// bearer capability, so callers must perform authorization before returning it.
+func (c *S3Client) PresignGetURL(ctx context.Context, key string, ttl time.Duration) (string, error) {
+	if c == nil || c.presignClient == nil {
+		return "", fmt.Errorf("presign get: client is not initialized")
+	}
+	req, err := c.presignClient.PresignGetObject(ctx, &s3.GetObjectInput{
+		Bucket: aws.String(c.bucket),
+		Key:    aws.String(key),
+	}, func(options *s3.PresignOptions) {
+		options.Expires = ttl
+	})
+	if err != nil {
+		return "", fmt.Errorf("presign get: %w", err)
+	}
+	return req.URL, nil
 }
 
 // HeadObject returns metadata for an object. Returns (nil, nil) when the object does not exist.

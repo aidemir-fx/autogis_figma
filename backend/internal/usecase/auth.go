@@ -4,11 +4,13 @@ import (
 	"context"
 	"log"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/gmt061/autogis-backend/internal/domain"
 	apperrors "github.com/gmt061/autogis-backend/internal/pkg/errors"
 	"github.com/gmt061/autogis-backend/internal/pkg/jwt"
+	"github.com/gmt061/autogis-backend/internal/pkg/ratelimit"
 	"github.com/gmt061/autogis-backend/internal/repository"
 	"golang.org/x/crypto/bcrypt"
 )
@@ -35,6 +37,7 @@ type AuthUseCase struct {
 	verification                *PhoneVerification
 	accessExp                   int
 	refreshExp                  int
+	loginByPhoneLimiter         *ratelimit.Limiter
 }
 
 func NewAuthUseCase(
@@ -50,6 +53,7 @@ func NewAuthUseCase(
 		jwtService:                  jwtService,
 		accessExp:                   accessExp,
 		refreshExp:                  refreshExp,
+		loginByPhoneLimiter:         ratelimit.New(5, 15*time.Minute),
 	}
 }
 
@@ -105,6 +109,7 @@ func (uc *AuthUseCase) Register(ctx context.Context, req *domain.RegisterRequest
 		savedUser.ID,
 		savedUser.Phone,
 		string(savedUser.Role),
+		jwt.TypeAccess,
 		time.Duration(uc.accessExp)*time.Minute,
 	)
 	if err != nil {
@@ -115,6 +120,7 @@ func (uc *AuthUseCase) Register(ctx context.Context, req *domain.RegisterRequest
 		savedUser.ID,
 		savedUser.Phone,
 		string(savedUser.Role),
+		jwt.TypeRefresh,
 		time.Duration(uc.refreshExp)*time.Hour,
 	)
 	if err != nil {
@@ -129,6 +135,11 @@ func (uc *AuthUseCase) Register(ctx context.Context, req *domain.RegisterRequest
 }
 
 func (uc *AuthUseCase) Login(ctx context.Context, req *domain.LoginRequest) (*domain.LoginResponse, error) {
+	phoneKey := normalizeLoginPhone(req.Phone)
+	if !uc.loginByPhoneLimiter.Allow(phoneKey) {
+		return nil, apperrors.New("RATE_LIMIT_EXCEEDED", "Слишком много попыток входа. Попробуйте позже.", http.StatusTooManyRequests)
+	}
+
 	// Get user by phone. Даже если пользователя нет, всё равно выполняем
 	// bcrypt.CompareHashAndPassword с dummy-хэшем, чтобы время ответа не
 	// позволяло злоумышленнику отличить "нет такого телефона" от "неверный пароль".
@@ -149,6 +160,7 @@ func (uc *AuthUseCase) Login(ctx context.Context, req *domain.LoginRequest) (*do
 		user.ID,
 		user.Phone,
 		string(user.Role),
+		jwt.TypeAccess,
 		time.Duration(uc.accessExp)*time.Minute,
 	)
 	if err != nil {
@@ -159,6 +171,7 @@ func (uc *AuthUseCase) Login(ctx context.Context, req *domain.LoginRequest) (*do
 		user.ID,
 		user.Phone,
 		string(user.Role),
+		jwt.TypeRefresh,
 		time.Duration(uc.refreshExp)*time.Hour,
 	)
 	if err != nil {
@@ -172,10 +185,26 @@ func (uc *AuthUseCase) Login(ctx context.Context, req *domain.LoginRequest) (*do
 	}, nil
 }
 
+func normalizeLoginPhone(phone string) string {
+	digits := strings.Map(func(r rune) rune {
+		if r >= '0' && r <= '9' {
+			return r
+		}
+		return -1
+	}, phone)
+	if digits == "" {
+		return "invalid:" + strings.ToLower(strings.TrimSpace(phone))
+	}
+	return "phone:" + digits
+}
+
 func (uc *AuthUseCase) RefreshToken(ctx context.Context, req *domain.RefreshTokenRequest) (*domain.LoginResponse, error) {
 	// Validate refresh token
 	claims, err := uc.jwtService.ValidateToken(req.RefreshToken)
 	if err != nil {
+		return nil, apperrors.ErrInvalidToken
+	}
+	if claims.Type != jwt.TypeRefresh {
 		return nil, apperrors.ErrInvalidToken
 	}
 	if uc.professionalApplicationRepo != nil {
@@ -199,6 +228,7 @@ func (uc *AuthUseCase) RefreshToken(ctx context.Context, req *domain.RefreshToke
 		user.ID,
 		user.Phone,
 		string(user.Role),
+		jwt.TypeAccess,
 		time.Duration(uc.accessExp)*time.Minute,
 	)
 	if err != nil {
@@ -210,6 +240,7 @@ func (uc *AuthUseCase) RefreshToken(ctx context.Context, req *domain.RefreshToke
 		user.ID,
 		user.Phone,
 		string(user.Role),
+		jwt.TypeRefresh,
 		time.Duration(uc.refreshExp)*time.Hour,
 	)
 	if err != nil {
@@ -280,6 +311,16 @@ func (uc *UserUseCase) UpdateUser(ctx context.Context, id string, req *domain.Up
 }
 
 func (uc *UserUseCase) UpdateUserRole(ctx context.Context, id string, req *domain.UpdateUserRoleRequest) (*domain.UserResponse, error) {
+	if req == nil || !isAssignableRole(req.Role) {
+		return nil, apperrors.ErrValidationFailed
+	}
+	if uc.professionalApplicationRepo != nil {
+		if err := uc.professionalApplicationRepo.UpsertTokenInvalidation(ctx, &domain.TokenInvalidation{
+			UserID: id, InvalidatedAt: time.Now(),
+		}); err != nil {
+			return nil, apperrors.ErrInternalServer
+		}
+	}
 	user, err := uc.userRepo.GetByID(ctx, id)
 	if err != nil {
 		return nil, apperrors.ErrUserNotFound
@@ -298,6 +339,13 @@ func (uc *UserUseCase) UpdateUserRole(ctx context.Context, id string, req *domai
 // also returns the account to the customer role, while leaving its provider
 // profile and history intact.
 func (uc *UserUseCase) SetProfessionalStatus(ctx context.Context, id string, enabled bool) (*domain.UserResponse, error) {
+	if uc.professionalApplicationRepo != nil {
+		if err := uc.professionalApplicationRepo.UpsertTokenInvalidation(ctx, &domain.TokenInvalidation{
+			UserID: id, InvalidatedAt: time.Now(),
+		}); err != nil {
+			return nil, apperrors.ErrInternalServer
+		}
+	}
 	user, err := uc.userRepo.GetByID(ctx, id)
 	if err != nil {
 		return nil, apperrors.ErrUserNotFound
@@ -310,6 +358,16 @@ func (uc *UserUseCase) SetProfessionalStatus(ctx context.Context, id string, ena
 		return nil, apperrors.ErrInternalServer
 	}
 	return uc.userToResponse(user), nil
+}
+
+func isAssignableRole(role domain.UserRole) bool {
+	switch role {
+	case domain.RoleCustomer, domain.RoleMaster, domain.RoleAutoWash, domain.RoleAutoShop,
+		domain.RoleAutoService, domain.RoleModerator, domain.RoleAdmin:
+		return true
+	default:
+		return false
+	}
 }
 
 func (uc *UserUseCase) GetCurrentUserActivityTypes(ctx context.Context, userID string) ([]*domain.UserActivityTypeResponse, error) {

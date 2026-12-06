@@ -133,7 +133,7 @@ func main() {
 	// Create use cases
 	authUseCase := usecase.NewAuthUseCase(userRepo, professionalApplicationRepo, jwtService, cfg.JWTAccessExpire, cfg.JWTRefreshExpire)
 	userUseCase := usecase.NewUserUseCase(userRepo, userActivityTypeRepo, professionalApplicationRepo)
-	orderUseCase := usecase.NewOrderUseCase(orderRepo, userRepo, activityTypeRepo, userActivityTypeRepo, chatMessageRepo, professionalApplicationRepo, userActivityProfileRepo)
+	orderUseCase := usecase.NewOrderUseCase(orderRepo, userRepo, activityTypeRepo, userActivityTypeRepo, chatMessageRepo, professionalApplicationRepo, userActivityProfileRepo, mediaRepo)
 	chatUseCase := usecase.NewChatUseCase(orderRepo, userRepo, chatMessageRepo)
 	searchUseCase := usecase.NewSearchUseCase(masterRepo, autoWashRepo, autoShopRepo, autoServiceRepo, userActivityTypeRepo, userRepo, activityTypeRepo)
 	activityTypeUseCase := usecase.NewActivityTypeUseCase(activityTypeRepo)
@@ -181,7 +181,7 @@ func main() {
 	notificationHandler := handler.NewNotificationHandler(db)
 	chatHub := realtime.NewHub()
 	authHandler.ConfigurePhoneVerification(phoneVerification, cfg.PrivacyText, cfg.TermsText, chatHub.DisconnectUser)
-	chatWSHandler := realtime.NewChatWSHandler(chatHub, chatUseCase, jwtService, cfg.FrontendURL, professionalApplicationRepo)
+	chatWSHandler := realtime.NewChatWSHandler(chatHub, chatUseCase, jwtService, cfg.FrontendURL, professionalApplicationRepo, cfg.AdditionalCORSOrigins...)
 	chatHandler := handler.NewChatHandler(chatUseCase, chatHub)
 	supportChatHandler := handler.NewSupportChatHandler(db, chatHub)
 	orderHandler.SetHub(chatHub)
@@ -195,7 +195,10 @@ func main() {
 	router := gin.Default()
 
 	// Apply middleware
-	router.Use(middleware.CORSMiddleware(cfg.FrontendURL))
+	if err := router.SetTrustedProxies(cfg.TrustedProxies); err != nil {
+		log.Fatalf("Invalid trusted proxies configuration: %v", err)
+	}
+	router.Use(middleware.CORSMiddleware(cfg.FrontendURL, cfg.AdditionalCORSOrigins...))
 
 	// Setup routes
 	setupRoutes(router, authHandler, userHandler, orderHandler, searchHandler, reviewHandler, masterHandler, favoriteHandler, autoServiceFavoriteHandler, chatHandler, chatWSHandler, businessApplicationHandler, professionalApplicationHandler, mediaHandler, activityHandler, catalogHandler, storyHandler, notificationHandler, supportChatHandler, jwtService, professionalApplicationRepo, db)
@@ -206,8 +209,11 @@ func main() {
 	// a long-lived WebSocket; tight timeouts would kill live chats. Handlers
 	// should enforce their own per-request deadlines for heavy work.
 	srv := &http.Server{
-		Addr:    cfg.Host + ":" + strconv.Itoa(cfg.Port),
-		Handler: router,
+		Addr:              cfg.Host + ":" + strconv.Itoa(cfg.Port),
+		Handler:           router,
+		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       60 * time.Second,
+		MaxHeaderBytes:    1 << 20,
 	}
 
 	serverErr := make(chan error, 1)
@@ -1020,6 +1026,7 @@ func setupRoutes(
 
 	// Public media read proxy for media used in provider cards.
 	router.GET("/api/v1/media/files/*key", mediaHandler.ServeFile)
+	router.GET("/api/v1/media/public-covers/:assetId", mediaHandler.GetPublicBusinessCover)
 	router.GET("/api/v1/media/public/:entityType/:entityId", mediaHandler.GetPublicEntityAssets)
 
 	// Protected routes

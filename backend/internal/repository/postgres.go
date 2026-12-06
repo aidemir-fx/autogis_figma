@@ -2,10 +2,12 @@ package repository
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/gmt061/autogis-backend/internal/domain"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 type UserRepositoryImpl struct {
@@ -435,22 +437,54 @@ func (r *OrderRepositoryImpl) GetOrderInvitations(ctx context.Context, providerI
 
 func (r *OrderRepositoryImpl) AcceptInvitation(ctx context.Context, orderID, providerID string) error {
 	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		// Update the specific invitation
-		if err := tx.Model(&domain.OrderInvitation{}).
-			Where("order_id = ? AND provider_id = ?", orderID, providerID).
-			Update("status", domain.InvitationStatusAccepted).Error; err != nil {
+		now := time.Now()
+		var order domain.Order
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+			Where("id = ?", orderID).First(&order).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ErrOrderInvitationUnavailable
+			}
 			return err
 		}
-		// Expire other invitations
+		if order.ProviderID != nil || order.Status != domain.OrderStatusPending ||
+			(order.ResponseDeadlineAt != nil && !order.ResponseDeadlineAt.After(now)) {
+			return ErrOrderInvitationUnavailable
+		}
+
+		var invitation domain.OrderInvitation
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+			Where("order_id = ? AND provider_id = ? AND status = ?", orderID, providerID, domain.InvitationStatusPending).
+			First(&invitation).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ErrOrderInvitationUnavailable
+			}
+			return err
+		}
+
+		accepted := tx.Model(&domain.OrderInvitation{}).
+			Where("id = ? AND status = ?", invitation.ID, domain.InvitationStatusPending).
+			Update("status", domain.InvitationStatusAccepted)
+		if accepted.Error != nil {
+			return accepted.Error
+		}
+		if accepted.RowsAffected != 1 {
+			return ErrOrderInvitationUnavailable
+		}
+
+		claimed := tx.Model(&domain.Order{}).
+			Where("id = ? AND provider_id IS NULL AND status = ? AND (response_deadline_at IS NULL OR response_deadline_at > ?)",
+				orderID, domain.OrderStatusPending, now).
+			Updates(map[string]any{"provider_id": providerID, "updated_at": now})
+		if claimed.Error != nil {
+			return claimed.Error
+		}
+		if claimed.RowsAffected != 1 {
+			return ErrOrderInvitationUnavailable
+		}
+
 		if err := tx.Model(&domain.OrderInvitation{}).
-			Where("order_id = ? AND provider_id != ?", orderID, providerID).
+			Where("order_id = ? AND provider_id <> ? AND status = ?", orderID, providerID, domain.InvitationStatusPending).
 			Update("status", domain.InvitationStatusExpired).Error; err != nil {
-			return err
-		}
-		// Update the order itself
-		if err := tx.Model(&domain.Order{}).
-			Where("id = ?", orderID).
-			Update("provider_id", providerID).Error; err != nil {
 			return err
 		}
 		return nil

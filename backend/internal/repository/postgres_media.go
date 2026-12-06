@@ -226,6 +226,32 @@ func (r *mediaRepositoryImpl) IsProviderProfileOwnedByUser(ctx context.Context, 
 	return owned, err
 }
 
+func (r *mediaRepositoryImpl) IsBusinessCoverAsset(
+	ctx context.Context,
+	assetID string,
+	entityType domain.MediaEntityType,
+	entityID string,
+) (bool, error) {
+	var count int64
+	for _, table := range []string{"auto_services", "auto_shops", "auto_washes"} {
+		query := r.db.WithContext(ctx).Table(table).Where("cover_image_asset_id = ?", assetID)
+		if entityType == domain.MediaEntityAccount {
+			query = query.Where("user_id = ?", entityID)
+		} else if entityType == domain.MediaEntityObject {
+			query = query.Where("id = ?", entityID)
+		} else {
+			continue
+		}
+		if err := query.Count(&count).Error; err != nil {
+			return false, err
+		}
+		if count > 0 {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 func (r *mediaRepositoryImpl) GetActiveAvatarByEntity(ctx context.Context, entityType, entityID string) (*domain.MediaAsset, error) {
 	var asset domain.MediaAsset
 	err := r.db.WithContext(ctx).

@@ -2,10 +2,13 @@ package repository
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/gmt061/autogis-backend/internal/domain"
 )
+
+var ErrOrderInvitationUnavailable = errors.New("order invitation is unavailable")
 
 // UserRepository defines methods for user persistence
 type UserRepository interface {
@@ -213,6 +216,7 @@ type MediaRepository interface {
 	SoftDeleteAsset(ctx context.Context, id string) error
 	CountAssetsByEntity(ctx context.Context, entityType, entityID, category string) (int64, error)
 	IsProviderProfileOwnedByUser(ctx context.Context, profileID, userID string) (bool, error)
+	IsBusinessCoverAsset(ctx context.Context, assetID string, entityType domain.MediaEntityType, entityID string) (bool, error)
 	GetActiveAvatarByEntity(ctx context.Context, entityType, entityID string) (*domain.MediaAsset, error)
 	GetAssetsForHardDelete(ctx context.Context, grace time.Duration) ([]*domain.MediaAsset, error)
 	HardDeleteAsset(ctx context.Context, id string) error

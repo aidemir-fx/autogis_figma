@@ -40,6 +40,11 @@ func JWTMiddleware(
 			c.Abort()
 			return
 		}
+		if claims.Type != jwt.TypeAccess {
+			c.JSON(http.StatusUnauthorized, apperrors.ErrInvalidToken)
+			c.Abort()
+			return
+		}
 		if professionalApplicationRepo != nil {
 			invalidation, err := professionalApplicationRepo.GetTokenInvalidation(c.Request.Context(), claims.UserID)
 			if err != nil {
@@ -63,13 +68,13 @@ func JWTMiddleware(
 	}
 }
 
-func CORSMiddleware(frontendURL string) gin.HandlerFunc {
-	allowedOrigins := buildAllowedOrigins(frontendURL)
+func CORSMiddleware(frontendURL string, extraOrigins ...string) gin.HandlerFunc {
+	allowedOrigins := buildAllowedOrigins(frontendURL, extraOrigins...)
 
 	return func(c *gin.Context) {
 		origin := c.GetHeader("Origin")
 		if origin != "" {
-			if _, ok := allowedOrigins[origin]; ok || isNgrokOrigin(origin) {
+			if _, ok := allowedOrigins[origin]; ok {
 				c.Writer.Header().Set("Access-Control-Allow-Origin", origin)
 			}
 			c.Writer.Header().Set("Vary", "Origin")
@@ -87,30 +92,36 @@ func CORSMiddleware(frontendURL string) gin.HandlerFunc {
 	}
 }
 
-func isNgrokOrigin(origin string) bool {
-	parsed, err := url.Parse(origin)
-	return err == nil && parsed.Scheme == "https" && strings.HasSuffix(parsed.Hostname(), ".ngrok-free.dev")
-}
-
-func buildAllowedOrigins(frontendURL string) map[string]struct{} {
+func buildAllowedOrigins(frontendURL string, extraOrigins ...string) map[string]struct{} {
 	allowed := map[string]struct{}{
 		"http://localhost:5173": {},
 		"http://127.0.0.1:5173": {},
 	}
-	if frontendURL == "" {
-		return allowed
-	}
-
-	allowed[frontendURL] = struct{}{}
-	if parsed, err := url.Parse(frontendURL); err == nil {
+	addOrigin := func(candidate string) {
+		parsed, err := url.Parse(candidate)
+		if err != nil || parsed.Scheme == "" || parsed.Host == "" || parsed.User != nil || (parsed.Path != "" && parsed.Path != "/") || parsed.RawQuery != "" || parsed.Fragment != "" {
+			return
+		}
+		candidate = parsed.Scheme + "://" + parsed.Host
+		allowed[candidate] = struct{}{}
 		host := parsed.Hostname()
 		port := parsed.Port()
 		switch host {
 		case "localhost":
-			allowed[parsed.Scheme+"://127.0.0.1:"+port] = struct{}{}
+			if port != "" {
+				allowed[parsed.Scheme+"://127.0.0.1:"+port] = struct{}{}
+			}
 		case "127.0.0.1":
-			allowed[parsed.Scheme+"://localhost:"+port] = struct{}{}
+			if port != "" {
+				allowed[parsed.Scheme+"://localhost:"+port] = struct{}{}
+			}
 		}
+	}
+	if frontendURL != "" {
+		addOrigin(frontendURL)
+	}
+	for _, origin := range extraOrigins {
+		addOrigin(origin)
 	}
 
 	return allowed

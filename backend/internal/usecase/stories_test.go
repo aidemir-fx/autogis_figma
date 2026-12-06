@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gmt061/autogis-backend/internal/config"
 	"github.com/gmt061/autogis-backend/internal/domain"
 	"github.com/gmt061/autogis-backend/internal/pkg/s3client"
 	"github.com/gmt061/autogis-backend/internal/repository"
@@ -51,7 +52,14 @@ func TestStoryImageLayoutRoundTrip(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			repo := &storyLayoutRepo{}
-			media := &MediaUseCase{mediaRepo: &storyLayoutMediaRepo{}, s3: &s3client.S3Client{}}
+			s3, err := s3client.New(&config.Config{
+				S3Bucket: "story-tests", S3Region: "us-east-1", CDNBaseURL: "https://cdn.example.test",
+				S3AccessKeyID: "test-access", S3SecretAccessKey: "test-secret",
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			media := &MediaUseCase{mediaRepo: &storyLayoutMediaRepo{}, s3: s3}
 			uc := NewStoryUseCase(repo, nil, nil, media)
 			asset, text := "asset", "Акция до конца недели"
 			before := time.Now()

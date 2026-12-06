@@ -2,18 +2,21 @@ package usecase
 
 import (
 	"context"
+	"net/http"
 	"strings"
 	"time"
 
 	"github.com/gmt061/autogis-backend/internal/domain"
 	apperrors "github.com/gmt061/autogis-backend/internal/pkg/errors"
+	"github.com/gmt061/autogis-backend/internal/pkg/ratelimit"
 	"github.com/gmt061/autogis-backend/internal/repository"
 )
 
 type ChatUseCase struct {
-	orderRepo   repository.OrderRepository
-	userRepo    repository.UserRepository
-	messageRepo repository.ChatMessageRepository
+	orderRepo      repository.OrderRepository
+	userRepo       repository.UserRepository
+	messageRepo    repository.ChatMessageRepository
+	messageLimiter *ratelimit.Limiter
 }
 
 func NewChatUseCase(
@@ -22,9 +25,10 @@ func NewChatUseCase(
 	messageRepo repository.ChatMessageRepository,
 ) *ChatUseCase {
 	return &ChatUseCase{
-		orderRepo:   orderRepo,
-		userRepo:    userRepo,
-		messageRepo: messageRepo,
+		orderRepo:      orderRepo,
+		userRepo:       userRepo,
+		messageRepo:    messageRepo,
+		messageLimiter: ratelimit.New(30, time.Minute),
 	}
 }
 
@@ -81,6 +85,12 @@ func (uc *ChatUseCase) SendOrderMessage(ctx context.Context, userID, orderID, te
 	trimmed := strings.TrimSpace(text)
 	if trimmed == "" {
 		return nil, nil, apperrors.New("EMPTY_MESSAGE", "Message cannot be empty", 400)
+	}
+	if len([]rune(trimmed)) > 5000 {
+		return nil, nil, apperrors.New("MESSAGE_TOO_LONG", "Сообщение слишком длинное", http.StatusBadRequest)
+	}
+	if !uc.messageLimiter.Allow(userID) {
+		return nil, nil, apperrors.New("RATE_LIMIT_EXCEEDED", "Слишком много сообщений. Попробуйте позже", http.StatusTooManyRequests)
 	}
 
 	if _, err := uc.userRepo.GetByID(ctx, userID); err != nil {
