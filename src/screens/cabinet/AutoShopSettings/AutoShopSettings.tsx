@@ -550,7 +550,7 @@ export function AutoShopSettings() {
                 {/* 5. Главное фото точки */}
                 <SettingsSection icon={<CameraIcon color="#1d4ed8" />} title="Главное фото точки">
                     <CoverPhotoUpload
-                        entityId={autoShop.id}
+                        entityId={autoShopProfile?.id}
                         value={
                             coverImageUrl
                                 ? {

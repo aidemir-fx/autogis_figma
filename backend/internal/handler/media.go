@@ -91,10 +91,7 @@ func (h *MediaHandler) UploadFile(c *gin.Context) {
 func (h *MediaHandler) ServeFile(c *gin.Context) {
 	key := strings.TrimPrefix(c.Param("key"), "/")
 	if key == "" || strings.Contains(key, "..") ||
-		(!strings.HasPrefix(key, "accounts/") &&
-			!strings.HasPrefix(key, "works/") &&
-			!strings.HasPrefix(key, "objects/") &&
-			!strings.HasPrefix(key, "stories/")) {
+		(!strings.HasPrefix(key, "accounts/") && !strings.HasPrefix(key, "works/")) {
 		c.Status(http.StatusNotFound)
 		return
 	}
@@ -120,6 +117,23 @@ func (h *MediaHandler) ServeFile(c *gin.Context) {
 		contentType = "video/webm"
 	}
 	c.Header("Cache-Control", "public, max-age=3600")
+	c.DataFromReader(http.StatusOK, -1, contentType, body, nil)
+}
+
+// GetPublicBusinessCover proxies a currently referenced business cover. The
+// underlying S3 object remains private; the use case verifies its profile link.
+func (h *MediaHandler) GetPublicBusinessCover(c *gin.Context) {
+	body, contentType, err := h.uc.GetPublicBusinessCover(c.Request.Context(), c.Param("assetId"))
+	if err != nil {
+		h.handleError(c, err)
+		return
+	}
+	defer body.Close()
+	if contentType == "" {
+		contentType = "application/octet-stream"
+	}
+	c.Header("X-Content-Type-Options", "nosniff")
+	c.Header("Cache-Control", "public, max-age=300")
 	c.DataFromReader(http.StatusOK, -1, contentType, body, nil)
 }
 
@@ -170,8 +184,8 @@ func (h *MediaHandler) GetAsset(c *gin.Context) {
 
 // GetAssetsByEntity godoc
 // GET /api/v1/media/:entityType/:entityId
-// Lists all ready/processing assets for an entity. Требует аутентификации.
-// Для приватных типов сущностей (object) доступ разрешён только владельцу.
+// Lists assets for an entity. Требует аутентификации и проверки владельца;
+// публичные витрины account/work доступны через отдельный read-only маршрут.
 func (h *MediaHandler) GetAssetsByEntity(c *gin.Context) {
 	userID, ok := getUserID(c)
 	if !ok {

@@ -77,9 +77,17 @@ export function usePhotoUpload(purpose: "order" | "review" = "order"): UsePhotoU
 
     const uploadPhoto = useCallback(async (localId: string, file: File) => {
         try {
+            const storedUser = localStorage.getItem("user");
+            const userId = storedUser ? JSON.parse(storedUser)?.id : null;
+            if (typeof userId !== "string" || !userId) {
+                throw new Error("Не удалось определить пользователя");
+            }
+            const entityId = purpose === "review"
+                ? `review-${userId}/${localId}`
+                : `${userId}/${localId}`;
             const intent = await createUploadIntent({
                 entityType: "object",
-                entityId: purpose === "review" ? `review-${localId}` : localId,
+                entityId,
                 category: "photo",
                 mimeType: file.type,
                 sizeBytes: file.size,

@@ -33,7 +33,9 @@ type Config struct {
 	Environment string
 
 	// Frontend URL for CORS
-	FrontendURL string
+	FrontendURL           string
+	AdditionalCORSOrigins []string
+	TrustedProxies        []string
 
 	// Phone verification and approved legal copy
 	MobileIDEnabled      bool
@@ -61,6 +63,8 @@ type Config struct {
 
 func Load() (*Config, error) {
 	_ = godotenv.Load()
+	environment := getOrDefault(os.Getenv("ENVIRONMENT"), "development")
+	defaultS3PublicRead := environment == "development"
 
 	cfg := &Config{
 		Port:                    parseInt(os.Getenv("PORT"), 3001),
@@ -74,8 +78,10 @@ func Load() (*Config, error) {
 		JWTSecret:               os.Getenv("JWT_SECRET"),
 		JWTAccessExpire:         parseInt(os.Getenv("JWT_ACCESS_EXPIRE"), 15),
 		JWTRefreshExpire:        parseInt(os.Getenv("JWT_REFRESH_EXPIRE"), 24),
-		Environment:             getOrDefault(os.Getenv("ENVIRONMENT"), "development"),
+		Environment:             environment,
 		FrontendURL:             os.Getenv("FRONTEND_URL"),
+		AdditionalCORSOrigins:   parseCSV(os.Getenv("EXTRA_CORS_ORIGINS")),
+		TrustedProxies:          parseCSV(os.Getenv("TRUSTED_PROXIES")),
 		MobileIDEnabled:         parseBool(os.Getenv("MOBILE_ID_ENABLED"), false),
 		MobileIDClientID:        os.Getenv("MOBILE_ID_CLIENT_ID"),
 		MobileIDClientSecret:    os.Getenv("MOBILE_ID_CLIENT_SECRET"),
@@ -89,7 +95,7 @@ func Load() (*Config, error) {
 		S3Region:          getOrDefault(os.Getenv("S3_REGION"), "us-east-1"),
 		S3Endpoint:        os.Getenv("S3_ENDPOINT"),
 		S3PublicEndpoint:  os.Getenv("S3_PUBLIC_ENDPOINT"),
-		S3PublicRead:      parseBool(os.Getenv("S3_PUBLIC_READ"), false),
+		S3PublicRead:      parseBool(os.Getenv("S3_PUBLIC_READ"), defaultS3PublicRead),
 		S3AccessKeyID:     os.Getenv("S3_ACCESS_KEY_ID"),
 		S3SecretAccessKey: os.Getenv("S3_SECRET_ACCESS_KEY"),
 		S3KMSKeyID:        os.Getenv("S3_KMS_KEY_ID"),
@@ -113,6 +119,20 @@ func Load() (*Config, error) {
 	}
 
 	return cfg, nil
+}
+
+func parseCSV(value string) []string {
+	if strings.TrimSpace(value) == "" {
+		return nil
+	}
+	parts := strings.Split(value, ",")
+	result := make([]string, 0, len(parts))
+	for _, part := range parts {
+		if trimmed := strings.TrimSpace(part); trimmed != "" {
+			result = append(result, trimmed)
+		}
+	}
+	return result
 }
 
 func generateDevJWTSecret() string {

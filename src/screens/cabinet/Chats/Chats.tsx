@@ -720,6 +720,7 @@ export function Chats() {
                     ) : (
                         <ChatList
                             hasProfessionalChatAccess={hasProfessionalChatAccess}
+                            isSupportAdmin={profile.role === "admin" || profile.role === "moderator"}
                             tab={tabParam}
                             onChangeTab={(value) => {
                                 setSearchParams({ tab: value }, { replace: true });

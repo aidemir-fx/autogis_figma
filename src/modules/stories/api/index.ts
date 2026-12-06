@@ -7,6 +7,9 @@ import {
 } from "@modules/media/api";
 
 export type StoryFrameKind = "text" | "image" | "video";
+const STORY_MEDIA_PROCESSING_TIMEOUT_MS = 5 * 60_000;
+const STORY_MEDIA_POLL_INTERVAL_MS = 2_000;
+
 export type StoryImageLayout = {
     imageFit?: "contain" | "cover";
     imageScale?: number;
@@ -179,16 +182,19 @@ export async function uploadStoryMedia(
     await uploadToS3(intent.uploadUrl, file, intent.headers, onProgress);
     const { assetId } = await confirmUpload(intent.intentId, intent.stagingKey);
 
-    const deadline = Date.now() + 60_000;
+    // Mobile Safari can finish the upload while the backend is still
+    // generating the story derivatives. Keep waiting instead of treating a
+    // slow but healthy processing job as a failed upload.
+    const deadline = Date.now() + STORY_MEDIA_PROCESSING_TIMEOUT_MS;
     while (Date.now() < deadline) {
         const asset = await getAsset(assetId);
         if (asset.status === "ready") return assetId;
         if (asset.status === "failed") {
             throw new Error("Не удалось обработать медиафайл");
         }
-        await new Promise((resolve) => setTimeout(resolve, 1500));
+        await new Promise((resolve) => setTimeout(resolve, STORY_MEDIA_POLL_INTERVAL_MS));
     }
-    throw new Error("Медиафайл обрабатывается слишком долго");
+    throw new Error("Медиафайл всё ещё обрабатывается. Откройте сторис позже и попробуйте снова.");
 }
 
 export const uploadStoryImage = uploadStoryMedia;

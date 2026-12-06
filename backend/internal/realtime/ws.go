@@ -29,8 +29,8 @@ type ChatWSHandler struct {
 	invalidations repository.ProfessionalApplicationRepository
 }
 
-func NewChatWSHandler(hub *Hub, chatUse *usecase.ChatUseCase, jwtSvc *jwt.JWTService, frontendURL string, invalidations repository.ProfessionalApplicationRepository) *ChatWSHandler {
-	allowedOrigins := buildAllowedOrigins(frontendURL)
+func NewChatWSHandler(hub *Hub, chatUse *usecase.ChatUseCase, jwtSvc *jwt.JWTService, frontendURL string, invalidations repository.ProfessionalApplicationRepository, extraOrigins ...string) *ChatWSHandler {
+	allowedOrigins := buildAllowedOrigins(frontendURL, extraOrigins...)
 	return &ChatWSHandler{
 		hub:           hub,
 		chatUse:       chatUse,
@@ -60,7 +60,7 @@ func (h *ChatWSHandler) Serve(c *gin.Context) {
 	}
 
 	claims, err := h.jwtSvc.ValidateToken(token)
-	if err != nil {
+	if err != nil || claims.Type != jwt.TypeAccess {
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "invalid token"})
 		return
 	}
@@ -292,32 +292,39 @@ func tokenFromRequest(req *http.Request) string {
 		}
 	}
 
-	token := req.URL.Query().Get("token")
-	if token != "" {
-		return token
-	}
 	return ""
 }
 
-func buildAllowedOrigins(frontendURL string) map[string]struct{} {
+func buildAllowedOrigins(frontendURL string, extraOrigins ...string) map[string]struct{} {
 	allowed := map[string]struct{}{
 		"http://localhost:5173": {},
 		"http://127.0.0.1:5173": {},
 	}
-	if frontendURL == "" {
-		return allowed
-	}
-
-	allowed[frontendURL] = struct{}{}
-	if parsed, err := url.Parse(frontendURL); err == nil {
+	addOrigin := func(origin string) {
+		parsed, err := url.Parse(origin)
+		if err != nil || parsed.Scheme == "" || parsed.Host == "" || parsed.User != nil || (parsed.Path != "" && parsed.Path != "/") || parsed.RawQuery != "" || parsed.Fragment != "" {
+			return
+		}
+		origin = parsed.Scheme + "://" + parsed.Host
+		allowed[origin] = struct{}{}
 		host := parsed.Hostname()
 		port := parsed.Port()
 		switch host {
 		case "localhost":
-			allowed[parsed.Scheme+"://127.0.0.1:"+port] = struct{}{}
+			if port != "" {
+				allowed[parsed.Scheme+"://127.0.0.1:"+port] = struct{}{}
+			}
 		case "127.0.0.1":
-			allowed[parsed.Scheme+"://localhost:"+port] = struct{}{}
+			if port != "" {
+				allowed[parsed.Scheme+"://localhost:"+port] = struct{}{}
+			}
 		}
+	}
+	if frontendURL != "" {
+		addOrigin(frontendURL)
+	}
+	for _, origin := range extraOrigins {
+		addOrigin(origin)
 	}
 
 	return allowed

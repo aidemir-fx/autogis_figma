@@ -1,10 +1,10 @@
 package handler
 
 import (
-	"net/http"
 	"github.com/gin-gonic/gin"
-	"gorm.io/gorm"
 	"github.com/gmt061/autogis-backend/internal/domain"
+	"gorm.io/gorm"
+	"net/http"
 )
 
 type NotificationHandler struct {
@@ -17,9 +17,13 @@ func NewNotificationHandler(db *gorm.DB) *NotificationHandler {
 }
 
 func (h *NotificationHandler) GetNotifications(c *gin.Context) {
-	role := c.Query("role")
-	if role == "" {
-		role = "all"
+	role := c.GetString("role")
+	requestedScope := c.Query("role")
+	if requestedScope == "admin_all" {
+		if !ensureAdmin(c) {
+			return
+		}
+		role = "admin_all"
 	}
 
 	var notifications []domain.Notification
@@ -40,6 +44,10 @@ func (h *NotificationHandler) GetNotifications(c *gin.Context) {
 }
 
 func (h *NotificationHandler) CreateNotification(c *gin.Context) {
+	if !ensureAdmin(c) {
+		return
+	}
+
 	var req domain.NotificationRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Missing fields"})
@@ -60,6 +68,10 @@ func (h *NotificationHandler) CreateNotification(c *gin.Context) {
 }
 
 func (h *NotificationHandler) DeleteNotification(c *gin.Context) {
+	if !ensureAdmin(c) {
+		return
+	}
+
 	id := c.Param("id")
 	if err := h.db.Delete(&domain.Notification{}, id).Error; err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "DB Error"})
@@ -69,6 +81,10 @@ func (h *NotificationHandler) DeleteNotification(c *gin.Context) {
 }
 
 func (h *NotificationHandler) ClearAllNotifications(c *gin.Context) {
+	if !ensureAdmin(c) {
+		return
+	}
+
 	if err := h.db.Session(&gorm.Session{AllowGlobalUpdate: true}).Delete(&domain.Notification{}).Error; err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "DB Error"})
 		return

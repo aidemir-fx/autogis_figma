@@ -91,7 +91,33 @@ const sampleMessages: Record<string, any[]> = {};
 
 async function startServer() {
     const app = express();
-    const PORT = 3000;
+    const PORT = Number.parseInt(process.env.PORT || "3000", 10);
+    const HOST = process.env.HOST || "127.0.0.1";
+
+    const allowedOrigins = new Set([
+        "http://localhost:5173",
+        "http://127.0.0.1:5173",
+        ...(process.env.FRONTEND_URL ? [process.env.FRONTEND_URL.replace(/\/$/, "")] : []),
+        ...(process.env.EXTRA_CORS_ORIGINS || "").split(",").map((origin) => origin.trim().replace(/\/$/, "")).filter(Boolean),
+    ]);
+
+    app.use(cors({
+        origin(origin, callback) {
+            callback(null, Boolean(origin && allowedOrigins.has(origin)));
+        },
+        credentials: true,
+    }));
+    app.use((req, res, next) => {
+        const origin = req.get("Origin");
+        const isMutation = !["GET", "HEAD", "OPTIONS"].includes(req.method);
+        if (isMutation && origin && !allowedOrigins.has(origin)) {
+            res.status(403).json({ error: "Origin is not allowed" });
+            return;
+        }
+        next();
+    });
+    app.use(express.json({ limit: "1mb" }));
+    app.use(express.urlencoded({ extended: false, limit: "1mb" }));
 
     const pool = new Pool({
         connectionString: process.env.DATABASE_URL || "postgres://postgres:postgres@localhost:5432/autogis"
@@ -161,10 +187,6 @@ async function startServer() {
         }
     });
 
-
-    app.use(cors({ origin: true, credentials: true }));
-    app.use(express.json());
-    app.use(express.urlencoded({ extended: true }));
 
     // Request logging
     app.use((req, res, next) => {
@@ -799,8 +821,8 @@ async function startServer() {
 
     const server = http.createServer(app);
 
-    server.listen(PORT, "0.0.0.0", () => {
-        console.log(`AutoGIS Server is running on port ${PORT}`);
+    server.listen(PORT, HOST, () => {
+        console.log(`AutoGIS Server is running on ${HOST}:${PORT}`);
     });
 }
 

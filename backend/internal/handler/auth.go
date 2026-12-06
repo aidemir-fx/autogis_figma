@@ -253,6 +253,10 @@ func (h *UserHandler) UpdateUserRole(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid request body"})
 		return
 	}
+	if err := h.validator.Struct(req); err != nil {
+		c.JSON(http.StatusBadRequest, apperrors.ErrValidationFailed)
+		return
+	}
 
 	resp, err := h.userUseCase.UpdateUserRole(c.Request.Context(), id, &req)
 	if err != nil {

@@ -717,7 +717,7 @@ const MobileStories = styled.div`
 const MobileLocationButton = styled.button`
     position: absolute;
     right: 16px;
-    top: 50%;
+    top: calc(50% + 48px);
     transform: translateY(-50%);
     width: 40px;
     height: 40px;

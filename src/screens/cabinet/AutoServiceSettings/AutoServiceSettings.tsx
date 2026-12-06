@@ -604,7 +604,7 @@ export function AutoServiceSettings() {
                 {/* 5. Главное фото точки */}
                 <SettingsSection icon={<CameraIcon color="#1d4ed8" />} title="Главное фото точки">
                     <CoverPhotoUpload
-                        entityId={profile.profile.id}
+                        entityId={profile.id}
                         value={
                             coverImageUrl
                                 ? {

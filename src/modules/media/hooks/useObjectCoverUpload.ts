@@ -26,7 +26,7 @@ export type UseObjectCoverUploadReturn = {
 };
 
 export function useObjectCoverUpload(
-    objectId: string | null | undefined
+    ownerId: string | null | undefined
 ): UseObjectCoverUploadReturn {
     const [phase, setPhase] = useState<UploadPhase>("idle");
     const [uploadProgress, setUploadProgress] = useState(0);
@@ -34,7 +34,7 @@ export function useObjectCoverUpload(
 
     const upload = useCallback(
         async (file: File): Promise<CoverUploadResult | null> => {
-            if (!objectId) {
+            if (!ownerId) {
                 setError("Профиль точки ещё не создан");
                 setPhase("error");
                 return null;
@@ -57,8 +57,8 @@ export function useObjectCoverUpload(
 
             try {
                 const intent = await createUploadIntent({
-                    entityType: "object",
-                    entityId: objectId,
+                    entityType: "account",
+                    entityId: ownerId,
                     category: "photo",
                     mimeType: file.type,
                     sizeBytes: file.size,
@@ -94,7 +94,7 @@ export function useObjectCoverUpload(
                 return null;
             }
         },
-        [objectId]
+        [ownerId]
     );
 
     return { phase, uploadProgress, error, upload };

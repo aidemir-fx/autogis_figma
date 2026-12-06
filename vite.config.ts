@@ -101,7 +101,6 @@ export default defineConfig({
         strictPort: true,
     },
     server: {
-        allowedHosts: true,
         port: 5173,
         strictPort: true,
         proxy: {

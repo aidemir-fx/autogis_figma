@@ -33,7 +33,9 @@ var (
 		domain.MediaCategoryPhoto:  50,
 		domain.MediaCategoryStory:  50,
 	}
-	intentTTL       = 5 * time.Minute
+	// Mobile uploads can take several minutes on a slow connection. Keep the
+	// intent alive long enough for the upload and the follow-up confirmation.
+	intentTTL       = 15 * time.Minute
 	hardDeleteGrace = 7 * 24 * time.Hour
 )
 
@@ -56,10 +58,32 @@ type MediaUseCase struct {
 	storyLog    *storylog.Logger
 }
 
-// GetPublicFile opens an account/work object for the read-only media proxy.
+// GetPublicFile opens a public media object for the read-only media proxy.
 // Key-prefix validation is performed by the HTTP handler before this method.
 func (uc *MediaUseCase) GetPublicFile(ctx context.Context, key string) (io.ReadCloser, error) {
 	return uc.s3.GetObject(ctx, key)
+}
+
+func (uc *MediaUseCase) GetPublicBusinessCover(ctx context.Context, assetID string) (io.ReadCloser, string, error) {
+	asset, err := uc.mediaRepo.GetAssetByID(ctx, assetID)
+	if err != nil {
+		return nil, "", apperrors.ErrInternalServer
+	}
+	if asset == nil || asset.Status != domain.MediaStatusReady || asset.Category != domain.MediaCategoryPhoto || asset.ObjectKey == nil {
+		return nil, "", apperrors.ErrNotFound
+	}
+	owned, err := uc.mediaRepo.IsBusinessCoverAsset(ctx, asset.ID, asset.EntityType, asset.EntityID)
+	if err != nil {
+		return nil, "", apperrors.ErrInternalServer
+	}
+	if !owned {
+		return nil, "", apperrors.ErrNotFound
+	}
+	body, err := uc.s3.GetObject(ctx, *asset.ObjectKey)
+	if err != nil {
+		return nil, "", apperrors.ErrNotFound
+	}
+	return body, asset.MimeType, nil
 }
 
 // NewMediaUseCase creates a MediaUseCase.
@@ -111,6 +135,9 @@ func (uc *MediaUseCase) CreateUploadIntent(
 		if !owned {
 			return nil, apperrors.New("FORBIDDEN", "Нельзя загружать медиа в чужой профиль", http.StatusForbidden)
 		}
+	}
+	if req.EntityType == domain.MediaEntityObject && !isUserScopedObjectID(userID, req.EntityID) {
+		return nil, apperrors.New("FORBIDDEN", "Нельзя загружать медиа в чужую сущность", http.StatusForbidden)
 	}
 
 	// Validate MIME
@@ -207,6 +234,10 @@ func (uc *MediaUseCase) CreateUploadIntent(
 		ExpiresAt:  expiresAt.UTC().Format(time.RFC3339),
 		Headers:    map[string]string{},
 	}, nil
+}
+
+func isUserScopedObjectID(userID, entityID string) bool {
+	return strings.HasPrefix(entityID, userID+"/") || strings.HasPrefix(entityID, "review-"+userID+"/")
 }
 
 // UploadFile accepts a multipart upload from an authenticated client and
@@ -391,12 +422,12 @@ func (uc *MediaUseCase) GetAsset(ctx context.Context, userID, assetID string) (*
 			return nil, apperrors.ErrInternalServer
 		}
 		if allowedByOrder {
-			return uc.toAssetResponse(asset), nil
+			return uc.toAssetResponse(ctx, asset)
 		}
 		return nil, apperrors.New("FORBIDDEN", "Нет прав на просмотр этого файла", http.StatusForbidden)
 	}
 
-	return uc.toAssetResponse(asset), nil
+	return uc.toAssetResponse(ctx, asset)
 }
 
 func (uc *MediaUseCase) reviewPhoto(ctx context.Context, userID, assetID string) *domain.MediaAsset {
@@ -418,7 +449,11 @@ func (uc *MediaUseCase) reviewPhotoURL(ctx context.Context, userID, assetID stri
 	if asset == nil || asset.Status != domain.MediaStatusReady {
 		return ""
 	}
-	urls := uc.toAssetResponse(asset).URLs
+	response, err := uc.toAssetResponse(ctx, asset)
+	if err != nil {
+		return ""
+	}
+	urls := response.URLs
 	if urls == nil {
 		return ""
 	}
@@ -438,7 +473,7 @@ func (uc *MediaUseCase) GetPublicAsset(ctx context.Context, assetID string) (*do
 	if asset == nil || asset.EntityType != domain.MediaEntityStory || asset.Category != domain.MediaCategoryStory {
 		return nil, apperrors.ErrNotFound
 	}
-	return uc.toAssetResponse(asset), nil
+	return uc.toAssetResponse(ctx, asset)
 }
 
 // GetPublicAssetsByEntity exposes ready account/work showcase media without requiring a JWT.
@@ -453,7 +488,11 @@ func (uc *MediaUseCase) GetPublicAssetsByEntity(ctx context.Context, entityType,
 	response := make([]*domain.MediaAssetResponse, 0, len(assets))
 	for _, asset := range assets {
 		if asset.Status == domain.MediaStatusReady {
-			response = append(response, uc.toAssetResponse(asset))
+			assetResponse, err := uc.toAssetResponse(ctx, asset)
+			if err != nil {
+				return nil, err
+			}
+			response = append(response, assetResponse)
 		}
 	}
 	return &domain.MediaAssetsResponse{Assets: response}, nil
@@ -475,7 +514,7 @@ func (uc *MediaUseCase) ValidateOwnedStoryAsset(ctx context.Context, userID, ass
 	if asset.Status != domain.MediaStatusReady {
 		return nil, apperrors.New("MEDIA_NOT_READY", "Изображение ещё обрабатывается", http.StatusConflict)
 	}
-	return uc.toAssetResponse(asset), nil
+	return uc.toAssetResponse(ctx, asset)
 }
 
 // PurgeAssetNow removes the database records and all S3 objects immediately.
@@ -499,10 +538,9 @@ func (uc *MediaUseCase) PurgeAssetNow(ctx context.Context, assetID string) error
 	return uc.mediaRepo.HardDeleteAsset(ctx, assetID)
 }
 
-// GetAssetsByEntity lists all non-deleted assets for a given entity.
-// account/work считаются публичными витринами (аватары, фото работ мастера).
-// object — приватный контейнер, доступен только пользователю, который создал
-// хотя бы один актив в этой сущности (владельцу).
+// GetAssetsByEntity lists non-deleted assets only for their owner. Public
+// account/work showcases use GetPublicAssetsByEntity, which excludes
+// processing and failed uploads.
 func (uc *MediaUseCase) GetAssetsByEntity(
 	ctx context.Context,
 	userID, entityType, entityID string,
@@ -519,24 +557,37 @@ func (uc *MediaUseCase) GetAssetsByEntity(
 		return nil, apperrors.ErrInternalServer
 	}
 
-	if domain.MediaEntityType(entityType) == domain.MediaEntityObject && len(assets) > 0 {
-		owned := false
-		for _, a := range assets {
-			if a.CreatedBy == userID {
-				owned = true
-				break
-			}
-		}
-		if !owned {
-			return nil, apperrors.New("FORBIDDEN", "Нет прав на просмотр файлов этой сущности", http.StatusForbidden)
-		}
+	if !canListEntityAssets(userID, entityType, entityID, assets) {
+		return nil, apperrors.New("FORBIDDEN", "Нет прав на просмотр файлов этой сущности", http.StatusForbidden)
 	}
 
 	resp := make([]*domain.MediaAssetResponse, 0, len(assets))
 	for _, a := range assets {
-		resp = append(resp, uc.toAssetResponse(a))
+		assetResponse, err := uc.toAssetResponse(ctx, a)
+		if err != nil {
+			return nil, err
+		}
+		resp = append(resp, assetResponse)
 	}
 	return &domain.MediaAssetsResponse{Assets: resp}, nil
+}
+
+func canListEntityAssets(userID, entityType, entityID string, assets []*domain.MediaAsset) bool {
+	switch domain.MediaEntityType(entityType) {
+	case domain.MediaEntityAccount, domain.MediaEntityWork:
+		// These IDs are the owner's user ID. Public visitors use the separate
+		// endpoint, which returns ready showcase assets only.
+		return userID != "" && entityID == userID
+	case domain.MediaEntityObject, domain.MediaEntityStory:
+		for _, asset := range assets {
+			if asset == nil || asset.CreatedBy != userID {
+				return false
+			}
+		}
+		return userID != ""
+	default:
+		return false
+	}
 }
 
 // DeleteAsset soft-deletes an asset. Hard delete runs via the background cleanup job.
@@ -623,7 +674,7 @@ func (uc *MediaUseCase) canAccessOrderPhoto(ctx context.Context, assetID, userID
 
 // ─── Internal helpers ─────────────────────────────────────────────────────────
 
-func (uc *MediaUseCase) toAssetResponse(a *domain.MediaAsset) *domain.MediaAssetResponse {
+func (uc *MediaUseCase) toAssetResponse(ctx context.Context, a *domain.MediaAsset) (*domain.MediaAssetResponse, error) {
 	resp := &domain.MediaAssetResponse{
 		AssetID:   a.ID,
 		Category:  a.Category,
@@ -636,38 +687,50 @@ func (uc *MediaUseCase) toAssetResponse(a *domain.MediaAsset) *domain.MediaAsset
 	}
 
 	if a.Status == domain.MediaStatusReady && a.ObjectKey != nil {
-		urls := &domain.MediaAssetURLs{
-			Original: uc.s3.CDNURLForKey(*a.ObjectKey),
+		urlForKey := func(key string) (string, error) {
+			if a.EntityType == domain.MediaEntityAccount || a.EntityType == domain.MediaEntityWork {
+				return uc.s3.CDNURLForKey(key), nil
+			}
+			return uc.s3.PresignGetURL(ctx, key, 15*time.Minute)
 		}
+		original, err := urlForKey(*a.ObjectKey)
+		if err != nil {
+			return nil, apperrors.ErrInternalServer
+		}
+		urls := &domain.MediaAssetURLs{Original: original}
 		for _, d := range a.Derivatives {
+			derivativeURL, err := urlForKey(d.ObjectKey)
+			if err != nil {
+				return nil, apperrors.ErrInternalServer
+			}
 			du := &domain.MediaDerivativeURLs{}
 			switch d.Format {
 			case "jpeg":
-				du.JPEG = uc.s3.CDNURLForKey(d.ObjectKey)
+				du.JPEG = derivativeURL
 			case "webp":
-				du.WebP = uc.s3.CDNURLForKey(d.ObjectKey)
+				du.WebP = derivativeURL
 			}
 			switch d.Variant {
 			case domain.MediaVariantThumb:
 				if urls.Thumb == nil {
 					urls.Thumb = &domain.MediaDerivativeURLs{}
 				}
-				mergeDerivativeURLs(urls.Thumb, d.Format, uc.s3.CDNURLForKey(d.ObjectKey))
+				mergeDerivativeURLs(urls.Thumb, d.Format, derivativeURL)
 			case domain.MediaVariantMedium:
 				if urls.Medium == nil {
 					urls.Medium = &domain.MediaDerivativeURLs{}
 				}
-				mergeDerivativeURLs(urls.Medium, d.Format, uc.s3.CDNURLForKey(d.ObjectKey))
+				mergeDerivativeURLs(urls.Medium, d.Format, derivativeURL)
 			case domain.MediaVariantLarge:
 				if urls.Large == nil {
 					urls.Large = &domain.MediaDerivativeURLs{}
 				}
-				mergeDerivativeURLs(urls.Large, d.Format, uc.s3.CDNURLForKey(d.ObjectKey))
+				mergeDerivativeURLs(urls.Large, d.Format, derivativeURL)
 			}
 		}
 		resp.URLs = urls
 	}
-	return resp
+	return resp, nil
 }
 
 func mergeDerivativeURLs(du *domain.MediaDerivativeURLs, format, url string) {
@@ -677,6 +740,14 @@ func mergeDerivativeURLs(du *domain.MediaDerivativeURLs, format, url string) {
 	case "webp":
 		du.WebP = url
 	}
+}
+
+func businessCoverImageURL(assetID, fallback *string) *string {
+	if assetID != nil && strings.TrimSpace(*assetID) != "" {
+		url := "/api/v1/media/public-covers/" + strings.TrimSpace(*assetID)
+		return &url
+	}
+	return fallback
 }
 
 func mimeToExt(mime string) string {
